@@ -170,7 +170,7 @@ function documentPDF(text,stamp){
  const ids=[];
  pages.forEach((lines,i)=>{
   const id=objects.length;ids.push(id+" 0 R");
-  lines.push("BT /F1 9 Tf 43 31 Td "+enc("HostClick Manager     "+(i+1)+" / "+pages.length)+" Tj ET");
+  lines.push("BT /F1 9 Tf 43 31 Td "+enc("HostClick     "+(i+1)+" / "+pages.length)+" Tj ET");
   const stream=lines.join("\n")+"\n";
   objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents "+(id+1)+" 0 R >>","<< /Length "+stream.length+" >>\nstream\n"+stream+"endstream")
  });

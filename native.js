@@ -1,74 +1,110 @@
-/* HostClick 1.1.2 Build 27 — browser adapter. No cloud or store connection. */
 "use strict";
+if("serviceWorker" in navigator)navigator.serviceWorker.register("./sw.js",{updateViaCache:"none"}).catch(console.error);
+function webWarning(){
+ return '<section class="card"><strong>'+guestT("Collaudo privato","Private test")+'</strong><p>'+privacyText()+'</p></section>'
+}
 window.HCReady=(async()=>{
- const DAY=86400000, DB="hostclick-web-archive-v1:"+new URL(".",location.href).pathname, KEY="archive";
- const blank=()=>({state:null,history:[],rev:0,createdAt:Date.now(),lastExport:0,snoozeUntil:0,language:"it",tutorialSeen:false,fiscalNoticeVersion:0});
- let db, record=blank(), fault=false;
- function openDB(){return new Promise((resolve,reject)=>{const r=indexedDB.open(DB,1);r.onupgradeneeded=()=>r.result.createObjectStore("data");r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.onblocked=()=>reject(Error("Chiudi le altre schede di HostClick."))})}
- function read(){return new Promise((resolve,reject)=>{const tx=db.transaction("data"),r=tx.objectStore("data").get(KEY);r.onsuccess=()=>resolve(r.result||blank());r.onerror=()=>reject(r.error)})}
- try{db=await openDB();record=await read();}catch(e){fault=true;console.error("HostClick storage",e)}
- const initial={web:true,webTest:true,appleStore:false,state:record.state,storageError:fault,language:record.language,tutorialSeen:record.tutorialSeen,fiscalNoticeVersion:record.fiscalNoticeVersion,lockEnabled:false,archiveCount:1,archiveIndex:0,archiveEpoch:record.rev,lastExport:record.lastExport,remindBackup:Date.now()-(record.lastExport||record.createdAt)>=7*DAY&&Date.now()>record.snoozeUntil,cloud:{savedAt:record.savedAt||0,web:true}};
- const t=(it,en)=>initial.language==="en"?en:it;
- function write(change){return new Promise((resolve,reject)=>{
-  if(!db)return reject(Error(t("Archivio del browser non disponibile","Browser storage unavailable")));
-  const tx=db.transaction("data","readwrite"),store=tx.objectStore("data"),r=store.get(KEY);let next,err;
-  r.onsuccess=()=>{try{const current=r.result||blank();next=change(current);store.put(next,KEY)}catch(e){err=e;tx.abort()}};
-  tx.oncomplete=()=>{record=next;resolve(next)};tx.onabort=tx.onerror=()=>reject(err||tx.error||Error(t("Salvataggio non riuscito","Save failed")));
- })}
- const size=s=>new Blob([s]).size;
- function fileName(s,fallback){return String(s||fallback).replace(/[\\/:*?"<>|\x00-\x1F]/g,"_")}
- function download(file){const url=URL.createObjectURL(file),a=document.createElement("a");a.href=url;a.download=file.name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000)}
- async function exportFile(file,share=false){
-  if(share&&navigator.canShare?.({files:[file]})&&navigator.share){
-   await navigator.share({files:[file],title:file.name});return;
-  }
-  download(file);
+ const path=new URL(".",location.href).pathname;
+ // Keep the original IndexedDB archive and its history untouched.
+ function legacy(){
+  return new Promise((resolve,reject)=>{
+   const open=indexedDB.open("hostclick-web-archive-v1:"+path);
+   open.onupgradeneeded=()=>{open.transaction.abort();resolve(null)};
+   open.onerror=open.onblocked=()=>reject(Error("IndexedDB"));
+   open.onsuccess=()=>{
+    const db=open.result;
+    try{
+     const read=db.transaction("data").objectStore("data").get("archive");
+     read.onerror=()=>reject(read.error);
+     read.onsuccess=()=>resolve(read.result);
+    }catch(error){reject(error)}finally{db.close()}
+   };
+  });
  }
- async function copy(text){if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(text);return}throw Error(t("Copia non supportata da questo browser","Clipboard unavailable"))}
- function notifyWeb(msg){if(typeof notify==="function")notify(msg)}
- function showPrint(html){const area=document.getElementById("printArea");if(!area)return;const parsed=new DOMParser().parseFromString(html,"text/html");area.replaceChildren(...Array.from(parsed.body.childNodes));window.print();area.replaceChildren()}
- async function call(action,args={}){
+ const scope=path==="/"?"":path+":";
+ const key=scope+"hostclick.local.v12",prefs=scope+"hostclick.options";
+ if(localStorage.getItem(key)===null){
+  const old=await legacy();
+  if(old?.state!=null && localStorage.getItem(key)===null){
+   const data=JSON.parse(old.state);
+   if(!Array.isArray(data.bookings)||!Array.isArray(data.properties))throw Error("Archivio non valido");
+   const {language,tutorialSeen,fiscalNoticeVersion,lastExport}=old;
+   localStorage.setItem(prefs,JSON.stringify({language,tutorialSeen,fiscalNoticeVersion}));
+   if(lastExport)localStorage.setItem(scope+"hostclick.lastBackup",String(lastExport));
+   localStorage.setItem(key,old.state);
+  }
+ }
+ let opts={},initial={web:true,state:null};
+ try{
+  opts=JSON.parse(localStorage.getItem(prefs)||"{}");
+  initial.state=localStorage.getItem(key);
+  initial.safety31=!!localStorage.getItem(key+".beforeImport");
+  initial.manual29=Number(localStorage.getItem(scope+"hostclick.lastBackup"));
+  Object.assign(initial,opts)
+ }catch{initial.storageError=true}
+ const bytes=data=>Uint8Array.from(atob(data),c=>c.charCodeAt(0));
+ async function output(file,share=false){
+  if(share&&navigator.canShare?.({files:[file]}))return navigator.share({files:[file]});
+  if(window.showSaveFilePicker){
+   const handle=await showSaveFilePicker({suggestedName:file.name});
+   const stream=await handle.createWritable();
+   await stream.write(file);await stream.close();
+   if((await handle.getFile()).size!==file.size)throw Error(guestT("File incompleto","Incomplete file"));
+   if(file.type==="application/json"){
+    if(await (await handle.getFile()).text()!==await file.text())throw Error(guestT("Backup non verificato","Backup not verified"));
+    initial.manual29=Date.now();localStorage.setItem(scope+"hostclick.lastBackup",String(initial.manual29))
+   }
+   return true
+  }
+  const link=document.createElement("a");
+  link.download=file.name;link.href=URL.createObjectURL(file);link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+  notify(guestT("Controlla il file nei download. Salvataggio non verificabile.","Check Downloads. Saving cannot be verified."));
+  return false
+ }
+ async function call(action,a={}){
   switch(action){
-   case "saveState":{
-    const next=window.LM.migrate(JSON.parse(args.state));window.LM.checkState(next);
-    const raw=JSON.stringify(next),restore=String(args.operation)==="restore",safety=restore||args.operation==="import";
-    if(size(raw)>32*1024*1024)throw Error(t("Archivio troppo grande (32 MB)","Archive too large (32 MB)"));
-    if(initial.storageError&&!restore)throw Error(t("Ripristina prima un archivio valido","Restore an archive first"));
-    await write(current=>{
-     if(current.rev!==initial.archiveEpoch)throw Error(t("Archivio modificato in un’altra scheda. Ricarica la pagina prima di salvare.","Archive changed in another tab. Reload before saving."));
-     if(current.state===raw)return current;
-     let history=current.history||[];
-     if(current.state!==null)history=[{id:crypto.randomUUID(),date:Date.now(),raw:current.state,safety},...history].slice(0,10);
-     while(history.length&&size(raw)+history.reduce((s,x)=>s+size(x.raw),0)>20*1024*1024){if(safety&&current.state&&history.length===1)throw Error(t("Esporta una copia prima del ripristino","Export a safety copy first"));history.pop()}
-     return {...current,state:raw,history,rev:current.rev+1,savedAt:Date.now(),createdAt:current.state?current.createdAt:Date.now()}
-    });
-    initial.state=record.state;initial.archiveEpoch=record.rev;initial.storageError=false;initial.cloud.savedAt=record.savedAt;
-    navigator.storage?.persist?.().catch(()=>{});return true;
+   case "saveState":
+    LM.checkState(JSON.parse(a.state));
+    if(localStorage.getItem(key)!==initial.state)throw Error(guestT("Archivio cambiato in un’altra scheda. Ricarica.","Archive changed in another tab. Reload."));
+    if(["restore","import"].includes(a.operation)&&initial.state!==null){
+     localStorage.setItem(key+".beforeImport",initial.state);
+     initial.safety31=true;
+    }
+    localStorage.setItem(key,a.state);initial.state=a.state;return true;
+   case "setLanguage":opts.language=a.language;break;
+   case "acceptFiscalNotice":opts.fiscalNoticeVersion=a.version;opts.acceptedAt=Date.now();break;
+   case "tutorialSeen":opts.tutorialSeen=true;break;
+   case "folderOpen":{
+    const data=bytes(JSON.parse(a.data).hostclickAES28);
+    const secret=await crypto.subtle.importKey("raw",bytes(a.key),"AES-GCM",false,["decrypt"]);
+    return new TextDecoder().decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:data.slice(0,12)},secret,data.slice(12)))
    }
-   case "tutorialSeen":await write(c=>({...c,tutorialSeen:true}));initial.tutorialSeen=true;return true;
-   case "backupReminder":await write(c=>({...c,snoozeUntil:Date.now()+DAY}));initial.remindBackup=false;return true;
-   case "acceptFiscalNotice":if(args.version!==6||!args.privacyRead||!args.termsRead)throw Error("Invalid acceptance");await write(c=>({...c,fiscalNoticeVersion:6}));initial.fiscalNoticeVersion=6;return true;
-   case "setLanguage":if(!["it","en"].includes(args.language))throw Error("Invalid language");await write(c=>({...c,language:args.language}));location.reload();return true;
-   case "cloudStatus":return {web:true,savedAt:record.savedAt||0};
-   case "cloudHistory":return (record.history||[]).map(h=>{const s=JSON.parse(h.raw);return {id:h.id,date:h.date,safety:h.safety,properties:s.properties.length,bookings:s.bookings.length,receipts:s.receipts.length,expenses:s.expenses.length}});
-   case "cloudReadSnapshot":{const entry=(record.history||[]).find(h=>h.id===args.id);if(!entry)throw Error(t("Copia non trovata","Backup not found"));return entry.raw}
-   case "plainBackup":case "encryptedBackup":{
-    const name="HostClick_backup_"+new Date().toISOString().replaceAll(":","-").slice(0,19)+".json";
-    const file=new File([args.state],name,{type:"application/json"});
-    await exportFile(file,true);
-    await write(c=>({...c,lastExport:Date.now(),snoozeUntil:0}));initial.lastExport=record.lastExport;initial.remindBackup=false;
-    const label=document.getElementById("webBackupDate");if(label)label.textContent=new Date(record.lastExport).toLocaleString(initial.language==="en"?"en-GB":"it-IT");
-    notifyWeb(t("Esportazione avviata. Verifica che il file sia stato salvato nel tuo cloud o nei Download.","Export started. Verify the file was saved to your cloud or Downloads."));return true
+   case "safety31":{
+    const previous=localStorage.getItem(key+".beforeImport");
+    if(!previous)throw Error("No safety copy");
+    return output(new File([previous],"HostClick_pre_import.json",{type:"application/json"}));
    }
-   case "csv":await exportFile(new File([args.text],fileName(args.filename,"HostClick.csv"),{type:"text/csv;charset=utf-8"}));return true;
-   case "pdf":{const bytes=Uint8Array.from(atob(args.base64),c=>c.charCodeAt(0));await exportFile(new File([bytes],fileName(args.filename,"HostClick.pdf"),{type:"application/pdf"}),!!args.share);return true}
-   case "printHTML":showPrint(args.html);return true;
-   case "copyText":await copy(args.text);return true;
-   case "shareText":if(navigator.share){await navigator.share({text:args.text});return true}await copy(args.text);notifyWeb(t("Testo copiato. Incollalo nell’app desiderata.","Text copied. Paste into the desired app."));return true;
-   case "whatsapp":window.open("https://wa.me/?text="+encodeURIComponent(args.text),"_blank","noopener,noreferrer");return true;
-   case "email":location.href="mailto:?subject="+encodeURIComponent(args.subject||"")+"&body="+encodeURIComponent(args.text||"");return true;
-   default:throw Error(t("Funzione nativa non disponibile nella versione web","Native feature unavailable in the web version"));
+   case "plainBackup":return output(new File([a.state],"HostClick_"+Date.now()+".json",{type:"application/json"}));
+   case "csv":return output(new File([a.text],a.filename,{type:"text/csv"}));
+   case "pdf":return output(new File([bytes(a.base64)],a.filename,{type:"application/pdf"}),a.share);
+   case "copyText":
+    try{return await navigator.clipboard.writeText(a.text)}catch{
+     const box=document.createElement("textarea");box.value=a.text;(document.querySelector("dialog[open]")||document.body).append(box);box.select();
+     try{if(!document.execCommand("copy"))throw Error(guestT("Copia non consentita","Copy denied"))}finally{box.remove()}
+     return true
+    }
+   case "pickContact":{
+    if(!navigator.contacts)throw Error(guestT("Rubrica non disponibile in questo browser","Contact picker unavailable"));
+    const [c]=await navigator.contacts.select(["name","tel","email"],{multiple:false});
+    return c&&{name:c.name[0],phone:c.tel[0],email:c.email[0]}
+   }
+   case "printHTML":document.querySelector("#printArea").innerHTML=a.html;window.print();return;
+   default:throw Error(guestT("Funzione non disponibile nel browser","Unavailable in this browser"))
   }
+  localStorage.setItem(prefs,JSON.stringify(opts));
+  if(action==="setLanguage")location.reload();
+  return true
  }
- window.HC={initial,call};return window.HC;
+ return {initial,call}
 })();

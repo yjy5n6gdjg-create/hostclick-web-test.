@@ -1,5 +1,5 @@
 # HostClick Manager Web App
-Versione 1.1.2 — derivata dalla Build 27 Android.
+Versione 1.1.6 — Build 31. Per aggiornare, chiudere tutte le schede e riaprire lo stesso indirizzo nello stesso browser. La copia IndexedDB della Build 27 rimane intatta.
 
 ## Pubblicazione su GitHub Pages
 1. Crea un repository separato, ad esempio hostclick-web-test. Su GitHub Free il repository deve essere pubblico: non caricare dati degli ospiti, backup o credenziali.

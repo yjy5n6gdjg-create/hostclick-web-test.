@@ -133,12 +133,26 @@ function allocate(value,n,first,last){return Math.round(value*last/n)-Math.round
 function stats(bookings,start,end,prop){const blank=()=>({count:0,n:0,guests:0,paying:0,exempt:0,payingNights:0,exemptNights:0,taxableNights:0,tax:0,gross:0,net:0,bookingGross:0,bookingNet:0,direct:0,commission:0,vat:0,bank:0,fixed:0,deposit:0,balance:0,due:0,received:0,methods:Object.fromEntries(METHODS.map(m=>[m,0])),depositMethods:Object.fromEntries(DIRECT_METHODS.map(m=>[m,0])),balanceMethods:Object.fromEntries(DIRECT_METHODS.map(m=>[m,0]))});
 let portals=new Map(),total=blank(), rooms=Object.fromEntries(prop.units.map(u=>[u.id,blank()]));for(const b of bookings){if(b.propertyId!==prop.id)continue;const c=calculate(b),from=Math.max(0,dateNumber(start)-dateNumber(b.in)),to=Math.min(c.n,dateNumber(end)-dateNumber(b.in));if(to<=from)continue;
 const n=to-from, part=x=>allocate(x,c.n,from,to), taxN=taxableCount(b,from,to), tax=taxN*c.paying*b.rules.taxRate;
-for(const a of [total,rooms[b.room]]){a.count++;a.n+=n;a.guests+=b.guests;if(b.taxEnabled!==false){a.paying+=c.paying;a.exempt+=b.exempt;a.payingNights+=c.paying*n;a.exemptNights+=b.exempt*n;a.taxableNights+=taxN*c.paying;a.tax+=tax;}a.gross+=part(c.gross);a.net+=part(c.net);
+for(const a of [total,rooms[b.room]]){a.count++;a.n+=n;a.guests+=b.guests;if(b.taxEnabled!==false){if(tax>0)a.paying+=c.paying;a.exempt+=b.exempt;a.payingNights+=c.paying*n;a.exemptNights+=b.exempt*n;a.taxableNights+=taxN*c.paying;a.tax+=tax;}a.gross+=part(c.gross);a.net+=part(c.net);
 if(isPortal(b)){a.bookingGross+=part(c.gross);a.bookingNet+=part(c.net);a.commission+=part(c.commission);a.vat+=part(c.vat);a.bank+=part(c.bank);a.fixed+=part(c.fixed)}else a.direct+=part(c.gross);
 if(!isPortal(b)){let dp=0,bp=0;for(const [m,v] of paymentParts(b,"deposit")){const x=part(v);dp+=x;a.methods[m]+=x;a.depositMethods[m]+=x}for(const [m,v] of paymentParts(b,"balance")){const x=part(v);bp+=x;a.methods[m]+=x;a.balanceMethods[m]+=x}a.deposit+=dp;a.balance+=bp;a.received+=dp+bp;a.due+=part(c.due)}else a.methods.Booking+=part(c.gross);}
 if(isPortal(b)){const a=portals.get(b.source)||{id:b.source,name:portalName(prop,b.source),count:0,gross:0,net:0,commission:0,vat:0,bank:0,fixed:0};a.count++;for(const k of ["gross","net","commission","vat","bank","fixed"])a[k]+=part(c[k]);portals.set(b.source,a)}
 }return {total,rooms,portals:[...portals.values()].sort((a,b)=>a.name.localeCompare(b.name))}}
 // Cash-basis statistics: only actual payment dates; amounts without dates remain visible separately.
+function creditedPortals(rows,start,end,property){
+ const portals=new Map();let undated=0;
+ for(const b of rows){
+  if(!isPortal(b)||b.propertyId!==property.id)continue;
+  const c=calculate(b);
+  if(!Number.isFinite(dateNumber(b.portalPaidDate))){undated+=c.net;continue}
+  if(b.portalPaidDate<start||b.portalPaidDate>=end)continue;
+  const row=portals.get(b.source)||{id:b.source,name:portalName(property,b.source),count:0};
+  row.count++;
+  for(const key of ["gross","net","commission","vat","bank","fixed"])row[key]=(row[key]||0)+c[key];
+  portals.set(b.source,row)
+ }
+ return {portals:[...portals.values()],undated}
+}
 function paymentStats(bookings,start,end,prop,room=""){
  const blank=()=>({depositMethods:Object.fromEntries(DIRECT_METHODS.map(m=>[m,0])),balanceMethods:Object.fromEntries(DIRECT_METHODS.map(m=>[m,0])),deposit:0,balance:0,received:0});
  const dated=blank(),undated=blank();
@@ -247,6 +261,12 @@ function checkState(s){
  const validName=x=>typeof x==="string"&&x.trim()&&x.length<=200;
  const pids=new Set(),uids=new Set();
  for(const p of s.properties){
+  if(p?.calendar28!==undefined){
+   const theme=p.calendar28;
+   if(!theme||!validPreferences({currency:s.preferences.currency,colors:theme.colors})||
+      !Object.keys(settingsDefaults().colors).every(k=>typeof theme.labels?.[k]==="string"&&theme.labels[k].length<=35))
+    throw Error("Preferenze calendario non valide / Invalid calendar preferences");
+  }
   if(!p||!validName(p.id)||pids.has(p.id)||!validName(p.name)||!validName(p.receiptTitle)||!validName(p.owner)||!validSettings(p.rules)||(p.stampRate!==undefined&&!validStampRate(p.stampRate))||(p.quoteConditions!==undefined&&(typeof p.quoteConditions!=="string"||p.quoteConditions.length>5000))||!validPayment(p.payment)||!validExtra(p)||!Array.isArray(p.units)||!p.units.length)throw Error("Struttura non valida.");
   if(!Array.isArray(p.portals)||!p.portals.every(validPortal)||new Set(p.portals.map(x=>x.id)).size!==p.portals.length||new Set(p.portals.map(x=>x.name.trim().toLowerCase())).size!==p.portals.length)throw Error("Invalid portal / Portale non valido");
   pids.add(p.id);
@@ -275,5 +295,5 @@ function checkState(s){
  }
  return s
 }
-const api={record,ledger,preserveReceipts,paymentParts,validPaymentParts,contactKey,validContact,STAMP_THRESHOLD,stampRate,validStampRate,stampSuggestion,receiptStamp,stampAmount,stampGuestCharge,stampStats,validQuote,defaultPortals,isPortal,portalName,validPortal,bookingRules,defaultCostCategories,costStats,validExpense,CURRENCIES,configure,localeCode,currencyCode,settingsDefaults,propertyExtra,newProperty,validLogo,validTime,validExtra,validPreferences,validMD,taxableCount,DEFAULTS,METHODS,DIRECT_METHODS,paymentMethod,TAX_CLAUSE,DEFAULT_CLAUSES,paymentDefaults,normalizeIBAN,validIBAN,validDeposit,validPayment,validRequest,requestTarget,requestDue,requestExpired,makeProperties,empty,property,unit,migrate,cents,money,dateNumber,iso,today,addDays,nights,rules,calculate,status,statusLabel,overlaps,validSettings,validate,dateRange,shift,stats,paymentStats,receiptNumbers,receiptSnapshot,receiptDetails,removeBooking,checkState};if(typeof module!=="undefined")module.exports=api;else root.LM=api
+const api={creditedPortals,record,ledger,preserveReceipts,paymentParts,validPaymentParts,contactKey,validContact,STAMP_THRESHOLD,stampRate,validStampRate,stampSuggestion,receiptStamp,stampAmount,stampGuestCharge,stampStats,validQuote,defaultPortals,isPortal,portalName,validPortal,bookingRules,defaultCostCategories,costStats,validExpense,CURRENCIES,configure,localeCode,currencyCode,settingsDefaults,propertyExtra,newProperty,validLogo,validTime,validExtra,validPreferences,validMD,taxableCount,DEFAULTS,METHODS,DIRECT_METHODS,paymentMethod,TAX_CLAUSE,DEFAULT_CLAUSES,paymentDefaults,normalizeIBAN,validIBAN,validDeposit,validPayment,validRequest,requestTarget,requestDue,requestExpired,makeProperties,empty,property,unit,migrate,cents,money,dateNumber,iso,today,addDays,nights,rules,calculate,status,statusLabel,overlaps,validSettings,validate,dateRange,shift,stats,paymentStats,receiptNumbers,receiptSnapshot,receiptDetails,removeBooking,checkState};if(typeof module!=="undefined")module.exports=api;else root.LM=api
 })(typeof window!=="undefined"?window:globalThis);
